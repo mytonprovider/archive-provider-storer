@@ -1049,6 +1049,73 @@ func runCountryLoop(t *testing.T, replicasNum int, keys [][]byte, countries []st
 	return added
 }
 
+func TestDoLoopTopupKeepsOneBountyReserve(t *testing.T) {
+	amounts := runTopupLoop(t, 1999)
+	if len(amounts) != 1 {
+		t.Fatalf("messages mismatch: got %d, want 1", len(amounts))
+	}
+
+	// one round (1000 + 500) and the largest bounty in reserve (1000)
+	want := new(big.Int).Add(big.NewInt(2500-1999), gasFeeAdd.Nano())
+	if amounts[0].Cmp(want) != 0 {
+		t.Fatalf("topup mismatch: got %s, want %s", amounts[0], want)
+	}
+}
+
+func TestDoLoopNoTopupWithReserve(t *testing.T) {
+	if amounts := runTopupLoop(t, 2000); len(amounts) != 0 {
+		t.Fatalf("messages mismatch: got %d, want 0", len(amounts))
+	}
+}
+
+// runTopupLoop runs one loop for the test bag stored by two providers with bounties
+// of 1000 and 500 nanoton and returns the amounts sent to its contract.
+func runTopupLoop(t *testing.T, balanceNano int64) []*big.Int {
+	t.Helper()
+	withLoopTestEnv(t)
+	*replicas = 2
+	*noTx = false
+
+	bag := testBagDetailed()
+	preloadBags(t, []*storage.BagDetailed{bag})
+
+	keys := [][]byte{testKey(0xa1), testKey(0xa2)}
+	var contractProviders []any
+	for i, bounty := range []int64{1000, 500} {
+		// 1 MB bag and 1 day span, so the bounty equals the rate
+		prv := testContractProvider(keys[i])
+		prv[1], prv[2] = big.NewInt(bounty), big.NewInt(86400)
+		contractProviders = append(contractProviders, prv)
+	}
+
+	var providerRequests atomic.Int32
+	srv := newLoopHTTPServer(t, bag.BagID, keys, nil, &providerRequests)
+	defer srv.Close()
+
+	var amounts []*big.Int
+	deps := loopDeps{
+		wallet:     testWallet(tlb.MustFromTON("100")),
+		storage:    &fakeStorage{},
+		provider:   &fakeProvider{rates: testAvailableRates()},
+		api:        &fakeAPI{providersTuple: contractProviders, balanceNano: big.NewInt(balanceNano)},
+		httpClient: srv.Client(),
+		waitMaster: func(ctx context.Context, api ton.APIClientWrapped, minSeqno uint32) (*ton.BlockIDExt, error) {
+			return testMaster(100), nil
+		},
+		sendManyWait: func(ctx context.Context, wl loopWallet, api ton.APIClientWrapped, messages []*wallet.Message, minSeqno uint32) (*tlb.Transaction, *ton.BlockIDExt, error) {
+			for _, m := range messages {
+				amounts = append(amounts, m.InternalMessage.Amount.Nano())
+			}
+			return &tlb.Transaction{Hash: testKey(0x77)}, testMaster(200), nil
+		},
+	}
+
+	if _, err := doLoopWithDeps(deps, srv.URL+"/index", srv.URL+"/providers", 0); err != nil {
+		t.Fatalf("doLoopWithDeps returned error: %v", err)
+	}
+	return amounts
+}
+
 // testContractProvider is a provider entry as contract.GetProvidersV1 parses it,
 // with a fresh proof so the loop keeps it as a replica.
 func testContractProvider(key []byte) []any {

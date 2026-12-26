@@ -1247,8 +1247,9 @@ func doLoopWithDeps(deps loopDeps, idxUrl, providersUrl string, fromBlock uint32
 			}
 		}
 
-		if len(validProviders) > 0 && balance.LessThan(minBalance) {
-			topupAmt := maxBalance.MustSub(balance)
+		// one bounty stays in reserve, so a proof due before the next loop is still paid
+		if len(validProviders) > 0 && balance.LessThan(minBalance.MustAdd(minBalance)) {
+			topupAmt := maxBalance.MustAdd(minBalance).MustSub(balance)
 			topupAmt = topupAmt.MustAdd(gasFeeAdd)
 
 			log.Info().Str("addr", addr.String()).Int("providers", len(validProviders)).Str("bag", dt.BagID).Str("topup", topupAmt.String()).Msg("adding message")
